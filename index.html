@@ -446,7 +446,7 @@
             }
         });
         
-        // Meminta konfigurasi saat pertama dimuat (dengan jeda 500ms agar dashboard siap)
+        // Meminta konfigurasi ke parent
         setTimeout(() => {
             window.parent.postMessage({ type: 'REQUEST_CONFIG' }, '*');
         }, 500);
@@ -584,7 +584,7 @@
             return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/\n/g, '\\n').replace(/\r/g, '');
         }
 
-        // PENYEMPURNAAN PARSING JSON (Cerdas membaca balasan AI)
+        // Parsing JSON Cerdas
         function cleanJSON(text) {
             if (!text) return '';
             const match = text.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
@@ -592,7 +592,7 @@
             return text.replace(/```json/gi, '').replace(/```/g, '').trim();
         }
 
-        // PENYEMPURNAAN FETCH (Akan gagal dan memberi tahu jika API Key salah)
+        // Fetch dengan Fail-Fast (Tidak akan muter-muter 30 detik jika API Key salah)
         async function fetchWithRetry(url, options, retries = 3, backoff = 1000) {
             let lastErr;
             for (let i = 0; i < retries; i++) {
@@ -603,14 +603,14 @@
                     const errData = await res.json().catch(() => ({}));
                     const errMsg = errData.error?.message || `HTTP Error ${res.status}`;
                     
-                    // Jangan retry untuk error 4xx (misal 400 API Key salah / tidak ada)
+                    // Langsung batalkan jika error kredensial / bad request / Key salah
                     if (res.status >= 400 && res.status < 500 && res.status !== 429) {
                         throw new Error(errMsg);
                     }
                     lastErr = new Error(errMsg);
                 } catch (e) {
                     lastErr = e;
-                    if (e.message.includes('API key') || e.message.includes('HTTP Error 400')) throw e;
+                    if (e.message.includes('API key') || e.message.includes('HTTP Error')) throw e;
                 }
                 await new Promise(r => setTimeout(r, backoff * Math.pow(2, i)));
             }
@@ -755,7 +755,7 @@ Keluarkan HANYA dalam format JSON array of strings (Hanya nama objeknya saja, us
                 if(data.error) throw new Error(data.error.message);
                 
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("Respons kosong");
+                if(!text) throw new Error("No data");
                 
                 const assets = JSON.parse(cleanJSON(text));
 
@@ -773,8 +773,8 @@ Keluarkan HANYA dalam format JSON array of strings (Hanya nama objeknya saja, us
 
             } catch (e) {
                 console.error("API Error:", e);
-                window.parent.postMessage({ type: 'API_ERROR', code: e.message }, '*');
                 loading.classList.add('hidden');
+                window.parent.postMessage({ type: 'API_ERROR', code: e.message }, '*');
                 showCustomAlert("Gagal memuat saran AI Aset: " + e.message);
             }
         }
@@ -842,8 +842,7 @@ Keluarkan HANYA dalam format JSON array:
                 if(data.error) throw new Error(data.error.message);
                 
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("Respons kosong");
-                
+                if(!text) throw new Error("No data");
                 const ideas = JSON.parse(cleanJSON(text));
 
                 ideas.forEach(item => {
@@ -863,8 +862,8 @@ Keluarkan HANYA dalam format JSON array:
 
             } catch (e) {
                 console.error("API Error:", e);
-                window.parent.postMessage({ type: 'API_ERROR', code: e.message }, '*');
                 loading.classList.add('hidden');
+                window.parent.postMessage({ type: 'API_ERROR', code: e.message }, '*');
                 showCustomAlert("Gagal memuat saran AI Risiko: " + e.message);
             }
         }
@@ -921,7 +920,7 @@ Keluarkan HANYA dalam format JSON:
                 if(data.error) throw new Error(data.error.message);
                 
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("Respons kosong");
+                if(!text) throw new Error("No data");
                 
                 const result = JSON.parse(cleanJSON(text));
                 mitigasiBox.value = result.mitigasi.trim().replace(/\n/g, ' ');
