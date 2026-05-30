@@ -592,25 +592,36 @@
             return text.replace(/```json/gi, '').replace(/```/g, '').trim();
         }
 
-        // Fetch dengan Fail-Fast (Tidak akan muter-muter 30 detik jika API Key salah)
-        async function fetchWithRetry(url, options, retries = 3, backoff = 1000) {
+        // Fetch dengan Fail-Fast dan Batas Waktu 15 Detik (Anti-Hanging)
+        async function fetchWithRetry(url, options, retries = 3, backoff = 1000, timeout = 15000) {
             let lastErr;
             for (let i = 0; i < retries; i++) {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), timeout); // Batas maksimal muter-muter
+                
                 try {
-                    const res = await fetch(url, options);
+                    const res = await fetch(url, { ...options, signal: controller.signal });
+                    clearTimeout(timeoutId);
                     if (res.ok) return res;
                     
                     const errData = await res.json().catch(() => ({}));
-                    const errMsg = errData.error?.message || `HTTP Error ${res.status}`;
+                    const errMsg = errData.error?.message || `HTTP Error ${res.status}: Gagal memuat model.`;
                     
-                    // Langsung batalkan jika error kredensial / bad request / Key salah
+                    // Langsung batalkan jika error kredensial / model tidak dikenali
                     if (res.status >= 400 && res.status < 500 && res.status !== 429) {
                         throw new Error(errMsg);
                     }
                     lastErr = new Error(errMsg);
                 } catch (e) {
+                    clearTimeout(timeoutId);
                     lastErr = e;
-                    if (e.message.includes('API key') || e.message.includes('HTTP Error')) throw e;
+                    if (e.name === 'AbortError') {
+                        lastErr = new Error(`Koneksi AI Timeout (Lebih dari 15 detik). Kemungkinan server Google/Model ${aiModel} sedang sibuk.`);
+                    }
+                    // Batalkan percobaan ulang jika bukan masalah koneksi sementara
+                    if (lastErr.message.includes('API key') || lastErr.message.includes('HTTP Error 4') || lastErr.message.includes('not found') || lastErr.message.includes('Timeout')) {
+                        throw lastErr;
+                    }
                 }
                 await new Promise(r => setTimeout(r, backoff * Math.pow(2, i)));
             }
@@ -757,7 +768,22 @@ Keluarkan HANYA dalam format JSON array of strings (Hanya nama objeknya saja, us
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
                 if(!text) throw new Error("No data");
                 
-                const assets = JSON.parse(cleanJSON(text));
+                // Mencegah Crash Jika Model AI (seperti Gemini 3) membandel membungkus Array menjadi Object
+                let parsedData = JSON.parse(cleanJSON(text));
+                let assets = [];
+                if (Array.isArray(parsedData)) {
+                    assets = parsedData;
+                } else if (typeof parsedData === 'object' && parsedData !== null) {
+                    // Cari array pertama di dalam objek tersebut
+                    const foundArray = Object.values(parsedData).find(val => Array.isArray(val));
+                    if (foundArray) {
+                        assets = foundArray;
+                    } else {
+                        throw new Error("AI memberikan respons, tapi tidak mengandung daftar (array) yang valid.");
+                    }
+                } else {
+                    throw new Error("Format respons AI tidak dikenali.");
+                }
 
                 assets.forEach(assetName => {
                     const escAsset = escapeJS(assetName);
@@ -843,7 +869,19 @@ Keluarkan HANYA dalam format JSON array:
                 
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
                 if(!text) throw new Error("No data");
-                const ideas = JSON.parse(cleanJSON(text));
+                
+                // Mencegah Crash Jika Model AI membandel membungkus Array menjadi Object
+                let parsedData = JSON.parse(cleanJSON(text));
+                let ideas = [];
+                if (Array.isArray(parsedData)) {
+                    ideas = parsedData;
+                } else if (typeof parsedData === 'object' && parsedData !== null) {
+                    const foundArray = Object.values(parsedData).find(val => Array.isArray(val));
+                    if (foundArray) ideas = foundArray;
+                    else throw new Error("AI memberikan respons, tapi tidak mengandung format array yang sesuai.");
+                } else {
+                    throw new Error("Format respons AI tidak dikenali.");
+                }
 
                 ideas.forEach(item => {
                     const escHazard = escapeJS(item.hazard);
