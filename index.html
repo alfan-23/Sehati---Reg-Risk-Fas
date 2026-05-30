@@ -582,18 +582,37 @@
 
         function cleanJSON(text) {
             if (!text) return '';
+            // Ekstrak string JSON dari blok markdown atau teks sekitarnya
+            const match = text.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
+            if (match) {
+                return match[0];
+            }
             return text.replace(/```json/gi, '').replace(/```/g, '').trim();
         }
 
+        // Implementasi mekanisme exponential backoff untuk keandalan API
         async function fetchWithRetry(url, options, retries = 5, backoff = 1000) {
+            let lastErr;
             for (let i = 0; i < retries; i++) {
                 try {
                     const res = await fetch(url, options);
                     if (res.ok) return res;
-                } catch (e) {}
+                    
+                    const errData = await res.json().catch(() => ({}));
+                    const errMsg = errData.error?.message || `HTTP Error ${res.status}`;
+                    
+                    // Jangan retry untuk error 4xx (misal: Bad Request / API Key salah)
+                    if (res.status >= 400 && res.status < 500) {
+                        throw new Error(errMsg);
+                    }
+                    lastErr = new Error(errMsg);
+                } catch (e) {
+                    lastErr = e;
+                    if (e.message.includes('HTTP') || e.message.includes('API key')) throw e;
+                }
                 await new Promise(r => setTimeout(r, backoff * Math.pow(2, i)));
             }
-            throw new Error("Gagal terhubung ke API AI");
+            throw lastErr || new Error("Gagal terhubung ke API AI");
         }
 
         // ========================== FUNGSI ANALISIS TEMUAN INSPEKSI AI ==========================
@@ -614,7 +633,7 @@
             let prompt = `Anda adalah ahli MFK. Saya memiliki temuan inspeksi berikut: "${note}"
 Tugas Anda adalah memecah temuan ini menjadi elemen Risk Register MFK untuk fasyankes ${fasyankes}.
 
-Berikan output dalam JSON:
+Berikan output HANYA dalam JSON:
 {
   "unit": "nama unit/lokasi yang terdeteksi",
   "category": "Pilih salah satu: Keselamatan Gedung, B3 & Limbah, Bencana (HVA), Proteksi Kebakaran, Peralatan Medis, atau Sistem Utilitas",
@@ -630,11 +649,15 @@ Berikan output dalam JSON:
             try {
                 const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent?key=${apiKey}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" }})
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
                 });
                 
                 const data = await response.json();
+                if(data.error) throw new Error(data.error.message);
+                
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+                if(!text) throw new Error("Respons AI kosong.");
+                
                 const result = JSON.parse(cleanJSON(text));
 
                 // Mengisi form secara otomatis
@@ -667,7 +690,7 @@ Berikan output dalam JSON:
 
             } catch (e) {
                 console.error(e);
-                showCustomAlert("Gagal menganalisis secara otomatis. Mohon isi form secara manual.");
+                showCustomAlert("Gagal menganalisis secara otomatis: " + e.message);
             } finally {
                 btn.innerText = originalText;
                 btn.disabled = false;
@@ -710,12 +733,13 @@ Keluarkan HANYA dalam format JSON array of strings (Hanya nama objeknya saja, us
             try {
                 const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent?key=${apiKey}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" }})
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
                 });
                 const data = await response.json();
                 if(data.error) throw new Error(data.error.message);
+                
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("No data");
+                if(!text) throw new Error("Respons AI kosong.");
                 
                 const assets = JSON.parse(cleanJSON(text));
 
@@ -732,20 +756,10 @@ Keluarkan HANYA dalam format JSON array of strings (Hanya nama objeknya saja, us
                 window.parent.postMessage({ type: 'API_SUCCESS' }, '*');
 
             } catch (e) {
-                console.error("API Error, using fallback:", e);
+                console.error("API Error:", e);
                 window.parent.postMessage({ type: 'API_ERROR', code: e.message }, '*');
-                
-                let fallbackAssets = ["Sistem Kelistrikan/Panel", "Atap/Plafon Ruangan", "Lantai/Akses Jalan", "Saluran Air Bersih", "Tabung/Instalasi Gas Medis", "APAR/Proteksi Api"];
-                
-                fallbackAssets.forEach(assetName => {
-                    const escAsset = escapeJS(assetName);
-                    list.innerHTML += `
-                        <button onclick="selectAIAsset('${escAsset}')" class="bg-white border border-orange-200 hover:bg-yellow-50 text-orange-900 text-[10px] font-semibold py-1.5 px-3 rounded-full transition-all shadow-sm active:scale-95">
-                            ⚠️ ${assetName}
-                        </button>`;
-                });
                 loading.classList.add('hidden');
-                content.classList.remove('hidden');
+                showCustomAlert("Gagal memuat saran AI Aset: " + e.message);
             }
         }
 
@@ -800,12 +814,14 @@ Keluarkan HANYA dalam format JSON array:
             try {
                 const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent?key=${apiKey}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" }})
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
                 });
                 const data = await response.json();
                 if(data.error) throw new Error(data.error.message);
+                
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("No data");
+                if(!text) throw new Error("Respons AI kosong.");
+                
                 const ideas = JSON.parse(cleanJSON(text));
 
                 ideas.forEach(item => {
@@ -824,25 +840,10 @@ Keluarkan HANYA dalam format JSON array:
                 window.parent.postMessage({ type: 'API_SUCCESS' }, '*');
 
             } catch (e) {
-                console.error("API Error, using fallback:", e);
+                console.error("API Error:", e);
                 window.parent.postMessage({ type: 'API_ERROR', code: e.message }, '*');
-                
-                showCustomAlert("Gagal memuat saran AI. Sistem menggunakan mode simulasi.");
-                let ideas = [
-                    { hazard: `Kerusakan komponen mekanis pada ${asset} (Simulasi)`, impact: `Fungsi ${asset} terhenti total, mengganggu operasional.`, p: 3, d: 3 },
-                    { hazard: `Usia teknis ${asset} terlampaui tanpa kalibrasi (Simulasi)`, impact: `Akurasi/Fungsi menurun, berpotensi membahayakan keselamatan pasien.`, p: 2, d: 4 }
-                ];
-                ideas.forEach(item => {
-                    const escHazard = escapeJS(item.hazard);
-                    const escImpact = escapeJS(item.impact);
-                    list.innerHTML += `
-                        <li class="cursor-pointer bg-white p-2 rounded border border-orange-200 hover:bg-yellow-100 transition-colors flex flex-col" onclick="selectAIBahayaMFK('${escHazard}', '${escImpact}', ${item.p}, ${item.d})">
-                            <span class="font-bold text-orange-900 leading-tight mb-1">⚠️ ${item.hazard}</span>
-                            <span class="text-[10px] text-slate-600">Dampak: ${item.impact}</span>
-                        </li>`;
-                });
                 loading.classList.add('hidden');
-                content.classList.remove('hidden');
+                showCustomAlert("Gagal memuat saran AI Risiko: " + e.message);
             }
         }
 
@@ -886,12 +887,13 @@ Keluarkan HANYA dalam format JSON:
             try {
                 const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent?key=${apiKey}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" }})
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
                 });
                 const data = await response.json();
                 if(data.error) throw new Error(data.error.message);
+                
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("No data");
+                if(!text) throw new Error("Respons AI kosong.");
                 
                 const result = JSON.parse(cleanJSON(text));
                 mitigasiBox.value = result.mitigasi.trim().replace(/\n/g, ' ');
@@ -899,8 +901,10 @@ Keluarkan HANYA dalam format JSON:
 
                 window.parent.postMessage({ type: 'API_SUCCESS' }, '*');
             } catch (e) {
-                mitigasiBox.value = "Lakukan pemeliharaan preventif secara rutin dan jadwalkan inspeksi visual tiap bulan oleh tim terkait.";
-                picBox.value = "IPSRS / Teknisi";
+                console.error("API Error Mitigasi:", e);
+                mitigasiBox.value = "";
+                window.parent.postMessage({ type: 'API_ERROR', code: e.message }, '*');
+                showCustomAlert("Gagal memuat saran AI Mitigasi: " + e.message);
             } finally {
                 mitigasiBox.classList.remove('animate-pulse', 'bg-teal-50');
             }
