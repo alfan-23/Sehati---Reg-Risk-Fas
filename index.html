@@ -445,7 +445,11 @@
                 showCustomAlert("Sistem AI Dihentikan Sementara: Periksa limit/kuota di Dashboard.");
             }
         });
-        window.parent.postMessage({ type: 'REQUEST_CONFIG' }, '*');
+        
+        // Meminta konfigurasi saat pertama dimuat (dengan jeda 500ms agar dashboard siap)
+        setTimeout(() => {
+            window.parent.postMessage({ type: 'REQUEST_CONFIG' }, '*');
+        }, 500);
         // --------------------------------------
 
         // State Global
@@ -580,18 +584,16 @@
             return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/\n/g, '\\n').replace(/\r/g, '');
         }
 
+        // PENYEMPURNAAN PARSING JSON (Cerdas membaca balasan AI)
         function cleanJSON(text) {
             if (!text) return '';
-            // Ekstrak string JSON dari blok markdown atau teks sekitarnya
             const match = text.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
-            if (match) {
-                return match[0];
-            }
+            if (match) return match[0];
             return text.replace(/```json/gi, '').replace(/```/g, '').trim();
         }
 
-        // Implementasi mekanisme exponential backoff untuk keandalan API
-        async function fetchWithRetry(url, options, retries = 5, backoff = 1000) {
+        // PENYEMPURNAAN FETCH (Akan gagal dan memberi tahu jika API Key salah)
+        async function fetchWithRetry(url, options, retries = 3, backoff = 1000) {
             let lastErr;
             for (let i = 0; i < retries; i++) {
                 try {
@@ -601,14 +603,14 @@
                     const errData = await res.json().catch(() => ({}));
                     const errMsg = errData.error?.message || `HTTP Error ${res.status}`;
                     
-                    // Jangan retry untuk error 4xx (misal: Bad Request / API Key salah)
-                    if (res.status >= 400 && res.status < 500) {
+                    // Jangan retry untuk error 4xx (misal 400 API Key salah / tidak ada)
+                    if (res.status >= 400 && res.status < 500 && res.status !== 429) {
                         throw new Error(errMsg);
                     }
                     lastErr = new Error(errMsg);
                 } catch (e) {
                     lastErr = e;
-                    if (e.message.includes('HTTP') || e.message.includes('API key')) throw e;
+                    if (e.message.includes('API key') || e.message.includes('HTTP Error 400')) throw e;
                 }
                 await new Promise(r => setTimeout(r, backoff * Math.pow(2, i)));
             }
@@ -617,6 +619,12 @@
 
         // ========================== FUNGSI ANALISIS TEMUAN INSPEKSI AI ==========================
         async function analyzeInspection() {
+            if (!apiKey) {
+                showCustomAlert("API Key belum diterima dari Dashboard. Mohon tunggu sesaat atau muat ulang.");
+                window.parent.postMessage({ type: 'REQUEST_CONFIG' }, '*');
+                return;
+            }
+
             const note = document.getElementById('mfk-inspection-note').value.trim();
             const fasyankes = document.getElementById('facility-name').value;
             
@@ -633,7 +641,7 @@
             let prompt = `Anda adalah ahli MFK. Saya memiliki temuan inspeksi berikut: "${note}"
 Tugas Anda adalah memecah temuan ini menjadi elemen Risk Register MFK untuk fasyankes ${fasyankes}.
 
-Berikan output HANYA dalam JSON:
+Berikan output dalam JSON:
 {
   "unit": "nama unit/lokasi yang terdeteksi",
   "category": "Pilih salah satu: Keselamatan Gedung, B3 & Limbah, Bencana (HVA), Proteksi Kebakaran, Peralatan Medis, atau Sistem Utilitas",
@@ -649,14 +657,14 @@ Berikan output HANYA dalam JSON:
             try {
                 const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent?key=${apiKey}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" }})
                 });
                 
                 const data = await response.json();
                 if(data.error) throw new Error(data.error.message);
                 
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("Respons AI kosong.");
+                if(!text) throw new Error("Respons kosong");
                 
                 const result = JSON.parse(cleanJSON(text));
 
@@ -687,9 +695,11 @@ Berikan output HANYA dalam JSON:
                 }
 
                 showCustomAlert("AI telah memetakan temuan inspeksi ke dalam form. Silakan periksa kembali sebelum disimpan.");
+                window.parent.postMessage({ type: 'API_SUCCESS' }, '*');
 
             } catch (e) {
                 console.error(e);
+                window.parent.postMessage({ type: 'API_ERROR', code: e.message }, '*');
                 showCustomAlert("Gagal menganalisis secara otomatis: " + e.message);
             } finally {
                 btn.innerText = originalText;
@@ -699,6 +709,12 @@ Berikan output HANYA dalam JSON:
 
         // ========================== FUNGSI IDENTIFIKASI ASET AI ==========================
         async function generateAIAssets() {
+            if (!apiKey) {
+                showCustomAlert("API Key belum diterima dari Dashboard. Mohon tunggu sesaat atau muat ulang.");
+                window.parent.postMessage({ type: 'REQUEST_CONFIG' }, '*');
+                return;
+            }
+
             let unit = document.getElementById('mfk-unit-select').value;
             if(unit === 'Kustom') unit = document.getElementById('mfk-unit-text').value.trim();
             
@@ -733,13 +749,13 @@ Keluarkan HANYA dalam format JSON array of strings (Hanya nama objeknya saja, us
             try {
                 const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent?key=${apiKey}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" }})
                 });
                 const data = await response.json();
                 if(data.error) throw new Error(data.error.message);
                 
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("Respons AI kosong.");
+                if(!text) throw new Error("Respons kosong");
                 
                 const assets = JSON.parse(cleanJSON(text));
 
@@ -774,6 +790,12 @@ Keluarkan HANYA dalam format JSON array of strings (Hanya nama objeknya saja, us
 
         // ========================== FUNGSI IDENTIFIKASI BAHAYA AI ==========================
         async function generateAIBahayaMFK() {
+            if (!apiKey) {
+                showCustomAlert("API Key belum diterima dari Dashboard. Mohon tunggu sesaat atau muat ulang.");
+                window.parent.postMessage({ type: 'REQUEST_CONFIG' }, '*');
+                return;
+            }
+
             let unit = document.getElementById('mfk-unit-select').value;
             if(unit === 'Kustom') unit = document.getElementById('mfk-unit-text').value.trim();
             
@@ -814,13 +836,13 @@ Keluarkan HANYA dalam format JSON array:
             try {
                 const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent?key=${apiKey}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" }})
                 });
                 const data = await response.json();
                 if(data.error) throw new Error(data.error.message);
                 
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("Respons AI kosong.");
+                if(!text) throw new Error("Respons kosong");
                 
                 const ideas = JSON.parse(cleanJSON(text));
 
@@ -861,6 +883,12 @@ Keluarkan HANYA dalam format JSON array:
 
         // ========================== FUNGSI MITIGASI AI ==========================
         async function generateAIMitigasi() {
+            if (!apiKey) {
+                showCustomAlert("API Key belum diterima dari Dashboard. Mohon tunggu sesaat atau muat ulang.");
+                window.parent.postMessage({ type: 'REQUEST_CONFIG' }, '*');
+                return;
+            }
+
             const asset = document.getElementById('mfk-asset').value.trim();
             const hazard = document.getElementById('mfk-hazard').value.trim();
             
@@ -887,13 +915,13 @@ Keluarkan HANYA dalam format JSON:
             try {
                 const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent?key=${apiKey}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" }})
                 });
                 const data = await response.json();
                 if(data.error) throw new Error(data.error.message);
                 
                 const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if(!text) throw new Error("Respons AI kosong.");
+                if(!text) throw new Error("Respons kosong");
                 
                 const result = JSON.parse(cleanJSON(text));
                 mitigasiBox.value = result.mitigasi.trim().replace(/\n/g, ' ');
